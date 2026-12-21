@@ -144,6 +144,9 @@
   .filterGrid button{ padding:7px 4px; font-size:12px; }
   .filterGrid button.active{ background:var(--accent); border-color:var(--accent); color:#fff; }
   .filterOptions[hidden]{ display:none; }
+  .htInkRow{ display:flex; gap:8px; align-items:flex-end; }
+  .htInkRow .field:first-child{ flex:1; }
+  .htInkRow .field:last-child{ width:84px; flex:none; }
   .lockRow{ display:flex; align-items:center; gap:8px; margin-top:6px; }
   .lockRow input{ width:auto; }
   .lockRow label{ margin:0; color:var(--dim); font-size:11.5px; }
@@ -333,6 +336,7 @@
         <button data-filter="colourise">Colourise</button>
         <button data-filter="invert">Invert</button>
         <button data-filter="cross-process">Cross-Process</button>
+        <button data-filter="halftone">Halftone</button>
       </div>
       <div class="filterOptions" id="ie-duotoneOptions" hidden>
         <div class="row2">
@@ -349,6 +353,34 @@
       </div>
       <div class="filterOptions" id="ie-colouriseOptions" hidden>
         <div class="field"><label>Tint</label><input type="color" data-filter-colour="tint"></div>
+      </div>
+      <div class="filterOptions" id="ie-halftoneOptions" hidden>
+        <div class="field">
+          <label>Pattern</label>
+          <select id="ie-htPattern">
+            <option value="dots">Dots (colour)</option>
+            <option value="lines-h">Horizontal lines</option>
+            <option value="lines-v">Vertical lines</option>
+            <option value="lines-d">Diagonal lines</option>
+          </select>
+        </div>
+        <div id="ie-htDotOptions">
+          <div class="field">
+            <label>Colours</label>
+            <div class="chipRow" id="ie-htCount">
+              <button data-count="2">2</button>
+              <button data-count="3">3</button>
+              <button data-count="4">4</button>
+            </div>
+          </div>
+          <div id="ie-htInks"></div>
+          <button id="ie-htResetInks" style="margin-bottom:12px;">Reset Colours &amp; Angles</button>
+        </div>
+        <div class="field">
+          <label><span id="ie-htSizeLabel">Dot size</span> <span class="val" id="ie-htSizeVal">5px</span></label>
+          <input type="range" id="ie-htSize" min="2" max="40" value="5">
+        </div>
+        <div class="hint" id="ie-htHint"></div>
       </div>
       <div class="filterOptions field" id="ie-filterStrengthField" hidden>
         <label>Strength <span class="val" id="ie-filterStrengthVal">100%</span></label>
@@ -1005,11 +1037,14 @@ const DEFAULT_FILTER = {
   duotone: ["#1e3264", "#f5d7a0"],
   tritone: ["#1a1a40", "#c0503c", "#f7e3b5"],
   tint: "#3a7bd5"
+  // halftone: added by normaliseFilter (its defaults are defined further down)
 };
 
-// Presets saved before filters existed have no filter; fill in the defaults.
+// Presets saved before a filter existed lack its settings; fill in the defaults.
 function normaliseFilter(f) {
-  return JSON.parse(JSON.stringify({ ...DEFAULT_FILTER, ...(f || {}) }));
+  const out = JSON.parse(JSON.stringify({ ...DEFAULT_FILTER, ...(f || {}) }));
+  out.halftone = normaliseHalftone(out.halftone);
+  return out;
 }
 
 function hexToRgb(hex) {
@@ -1112,6 +1147,236 @@ function applyFilter(imageData, f) {
   return imageData;
 }
 
+/* ============================================================ HALFTONE ============================================================
+   Unlike the other filters this one works on whole cells, not single
+   pixels, so it is drawn rather than mapped: dots and lines are filled as
+   anti-aliased vector shapes on a canvas the size of the final output, so
+   they stay as sharp as the output resolution allows. Export and batch
+   halftone after resizing; the preview scales the cell size to match.
+
+   Dots: the image is separated into the inks (2-4, default CMYK at the
+   usual screen angles) and each ink is screened on its own rotated grid,
+   then the inks are multiplied together like ink on paper. Lines are
+   black on white, their weight following the darkness of the image. */
+
+const HALFTONE_DEFAULT_INKS = {
+  // Conventional screen angles: the strongest inks 30° apart (C 15°, M 75°,
+  // K 45°) and the least visible ink, yellow, on 0°.
+  4: [{ colour: "#00ffff", angle: 15 }, { colour: "#ff00ff", angle: 75 }, { colour: "#ffff00", angle: 0 }, { colour: "#000000", angle: 45 }],
+  3: [{ colour: "#00ffff", angle: 15 }, { colour: "#ff00ff", angle: 75 }, { colour: "#ffff00", angle: 0 }],
+  // Duotone screening: the dark ink on 45°, the second 30° away on 75°.
+  2: [{ colour: "#000000", angle: 45 }, { colour: "#00ffff", angle: 75 }]
+};
+const halftoneDefaultInks = (count) => JSON.parse(JSON.stringify(HALFTONE_DEFAULT_INKS[count] || HALFTONE_DEFAULT_INKS[4]));
+const DEFAULT_HALFTONE = { pattern: "dots", count: 4, inks: halftoneDefaultInks(4), size: 5 };
+
+function normaliseHalftone(h) {
+  const out = { ...DEFAULT_HALFTONE, ...(h || {}) };
+  out.count = Math.min(4, Math.max(2, Math.round(+out.count) || 4));
+  out.size = Math.min(40, Math.max(2, +out.size || 5));
+  if (!Array.isArray(out.inks) || out.inks.length !== out.count) out.inks = halftoneDefaultInks(out.count);
+  return out;
+}
+
+// r / cell for a dot covering `a` of its cell. Up to a = π/4 the dot fits in
+// the cell; beyond that it overlaps its neighbours, so the part outside the
+// cell is subtracted until it fills the cell completely at r = cell / √2.
+const HT_RADIUS_STEPS = 1024;
+const htRadiusLut = (() => {
+  const area = (p) => p <= 0.5 ? Math.PI * p * p
+    : Math.PI * p * p - 4 * (p * p * Math.acos(0.5 / p) - 0.5 * Math.sqrt(p * p - 0.25));
+  const lut = new Float32Array(HT_RADIUS_STEPS + 1);
+  for (let i = 0; i <= HT_RADIUS_STEPS; i++) {
+    const a = i / HT_RADIUS_STEPS;
+    let lo = 0, hi = Math.SQRT1_2;
+    for (let k = 0; k < 30; k++) { const mid = (lo + hi) / 2; if (area(mid) < a) lo = mid; else hi = mid; }
+    lut[i] = (lo + hi) / 2;
+  }
+  return lut;
+})();
+
+/* Ink separation. Inks overlap at random, so a coverage mix a_i gives, per
+   channel, reflectance Π(1 - a_i·k_i) where k_i is how much of that channel
+   ink i absorbs. Coverages are solved by coordinate descent (least squares
+   per ink, clamped to 0..1) with a small penalty on total ink, which makes
+   black take over from equal parts of the colour inks, like grey component
+   replacement. Solved once per lattice point of a 33³ RGB table. */
+const HT_LUT_N = 33;
+let htSeparationCache = { key: "", lut: null };
+function separationLut(inkHexes) {
+  const key = inkHexes.join(",");
+  if (htSeparationCache.key === key) return htSeparationCache.lut;
+  const n = inkHexes.length;
+  // Darkest ink first, so the solver reaches for it before the colours.
+  const order = inkHexes.map((h, i) => ({ i, k: hexToRgb(h).map(v => 1 - v / 255) }))
+    .sort((a, b) => (b.k[0] + b.k[1] + b.k[2]) - (a.k[0] + a.k[1] + a.k[2]));
+  const N = HT_LUT_N, lambda = 0.01;
+  const lut = new Float32Array(N * N * N * n);
+  const a = new Float64Array(n);
+  for (let ri = 0; ri < N; ri++) for (let gi = 0; gi < N; gi++) for (let bi = 0; bi < N; bi++) {
+    const R = [ri / (N - 1), gi / (N - 1), bi / (N - 1)];
+    a.fill(0);
+    for (let sweep = 0; sweep < 25; sweep++) {
+      for (let oi = 0; oi < n; oi++) {
+        const ink = order[oi];
+        let uv = 0, uu = 0;
+        for (let c = 0; c < 3; c++) {
+          let P = 1;
+          for (let oj = 0; oj < n; oj++) if (oj !== oi) P *= 1 - a[oj] * order[oj].k[c];
+          const u = P * ink.k[c], v = P - R[c];
+          uv += u * v; uu += u * u;
+        }
+        a[oi] = uu < 1e-9 ? 0 : Math.min(1, Math.max(0, (uv - lambda / 2) / uu));
+      }
+    }
+    const base = ((ri * N + gi) * N + bi) * n;
+    for (let oi = 0; oi < n; oi++) lut[base + order[oi].i] = a[oi];
+  }
+  htSeparationCache = { key, lut };
+  return lut;
+}
+
+// Trilinear lookup of all ink coverages for one 0..255 colour.
+function separate(lut, n, r, g, b, out) {
+  const N1 = HT_LUT_N - 1;
+  const fr = r / 255 * N1, fg = g / 255 * N1, fb = b / 255 * N1;
+  const r0 = Math.min(N1 - 1, Math.floor(fr)), g0 = Math.min(N1 - 1, Math.floor(fg)), b0 = Math.min(N1 - 1, Math.floor(fb));
+  const tr = fr - r0, tg = fg - g0, tb = fb - b0;
+  for (let i = 0; i < n; i++) out[i] = 0;
+  for (let c = 0; c < 8; c++) {
+    const dr = c & 1, dg = (c >> 1) & 1, db = (c >> 2) & 1;
+    const w = (dr ? tr : 1 - tr) * (dg ? tg : 1 - tg) * (db ? tb : 1 - tb);
+    if (!w) continue;
+    const base = (((r0 + dr) * HT_LUT_N + g0 + dg) * HT_LUT_N + b0 + db) * n;
+    for (let i = 0; i < n; i++) out[i] += w * lut[base + i];
+  }
+}
+
+/* Coverage maps: the source is averaged down to about two samples per
+   cell, each sample is turned into per-ink (or, for lines, black) coverage,
+   and cells read their coverage from the map bilinearly. */
+function halftoneCoverage(srcCanvas, outW, outH, h, cell) {
+  const sw = Math.max(1, Math.min(srcCanvas.width, Math.round(outW * 2 / cell)));
+  const sh = Math.max(1, Math.min(srcCanvas.height, Math.round(outH * 2 / cell)));
+  const small = (sw === srcCanvas.width && sh === srcCanvas.height) ? srcCanvas : highQualityResize(srcCanvas, sw, sh);
+  const d = small.getContext("2d").getImageData(0, 0, sw, sh).data;
+  const n = h.pattern === "dots" ? h.count : 1;
+  const maps = Array.from({ length: n }, () => new Float32Array(sw * sh));
+  if (h.pattern === "dots") {
+    const lut = separationLut(h.inks.map(k => k.colour));
+    const o = new Float64Array(n);
+    for (let p = 0, i = 0; p < sw * sh; p++, i += 4) {
+      separate(lut, n, d[i], d[i + 1], d[i + 2], o);
+      for (let k = 0; k < n; k++) maps[k][p] = o[k];
+    }
+  } else {
+    for (let p = 0, i = 0; p < sw * sh; p++, i += 4) maps[0][p] = 1 - Math.min(255, luma(d[i], d[i + 1], d[i + 2])) / 255;
+  }
+  // Output pixel coords -> coverage, bilinear, clamped at the edges.
+  const sx = sw / outW, sy = sh / outH;
+  const sample = (map, x, y) => {
+    const fx = Math.min(sw - 1, Math.max(0, x * sx - 0.5)), fy = Math.min(sh - 1, Math.max(0, y * sy - 0.5));
+    const x0 = Math.min(sw - 2, Math.floor(fx)), y0 = Math.min(sh - 2, Math.floor(fy));
+    if (x0 < 0 || y0 < 0) return map[Math.round(fy) * sw + Math.round(fx)];
+    const tx = fx - x0, ty = fy - y0, i0 = y0 * sw + x0;
+    return (map[i0] * (1 - tx) + map[i0 + 1] * tx) * (1 - ty) + (map[i0 + sw] * (1 - tx) + map[i0 + sw + 1] * tx) * ty;
+  };
+  return { maps, sample };
+}
+
+// Range of grid indices along a unit direction that covers the canvas.
+function projectedRange(W, H, dx, dy, cell, margin) {
+  const ps = [0, W * dx, H * dy, W * dx + H * dy];
+  return [Math.floor((Math.min(...ps) - margin) / cell) - 1, Math.ceil((Math.max(...ps) + margin) / cell) + 1];
+}
+
+/* Renders the halftone of srcCanvas (any resolution, already colour
+   adjusted) onto a new outW x outH canvas with `cell` output pixels between
+   dot centres or line centres. */
+function renderHalftone(srcCanvas, outW, outH, settings, cell) {
+  const h = normaliseHalftone(settings);
+  const out = document.createElement("canvas");
+  out.width = outW; out.height = outH;
+  const c = out.getContext("2d");
+  c.fillStyle = "#fff";
+  c.fillRect(0, 0, outW, outH);
+  const { maps, sample } = halftoneCoverage(srcCanvas, outW, outH, h, cell);
+  const CHUNK = 4000; // shapes per fill, to keep paths a manageable size
+
+  if (h.pattern === "dots") {
+    c.globalCompositeOperation = "multiply";
+    h.inks.forEach((ink, k) => {
+      const th = ink.angle * Math.PI / 180, cs = Math.cos(th), sn = Math.sin(th);
+      // Grid axes: u = (cs, sn), v = (-sn, cs).
+      const [i0, i1] = projectedRange(outW, outH, cs, sn, cell, cell);
+      const [j0, j1] = projectedRange(outW, outH, -sn, cs, cell, cell);
+      const reach = cell * Math.SQRT1_2;
+      c.fillStyle = ink.colour;
+      c.beginPath();
+      let count = 0;
+      for (let j = j0; j <= j1; j++) {
+        const vy = (j + 0.5) * cell;
+        for (let i = i0; i <= i1; i++) {
+          const ux = (i + 0.5) * cell;
+          const x = ux * cs - vy * sn, y = ux * sn + vy * cs;
+          if (x < -reach || y < -reach || x > outW + reach || y > outH + reach) continue;
+          const a = sample(maps[k], x, y);
+          if (a < 0.002) continue;
+          const r = htRadiusLut[Math.round(Math.min(1, a) * HT_RADIUS_STEPS)] * cell;
+          c.moveTo(x + r, y);
+          c.arc(x, y, r, 0, Math.PI * 2);
+          if (++count % CHUNK === 0) { c.fill(); c.beginPath(); }
+        }
+      }
+      c.fill();
+    });
+    c.globalCompositeOperation = "source-over";
+  } else {
+    // Each line is one polygon: its centre runs along the line direction and
+    // its two edges sit half the local weight either side.
+    const th = { "lines-h": 0, "lines-v": 90, "lines-d": 45 }[h.pattern] * Math.PI / 180;
+    const dx = Math.cos(th), dy = Math.sin(th), nx = -dy, ny = dx;
+    const [j0, j1] = projectedRange(outW, outH, nx, ny, cell, cell);
+    const [t0, t1] = projectedRange(outW, outH, dx, dy, cell, cell);
+    const step = cell / 2;
+    const upper = [], lower = [];
+    c.fillStyle = "#000";
+    c.beginPath();
+    let count = 0;
+    for (let j = j0; j <= j1; j++) {
+      const o = (j + 0.5) * cell;
+      upper.length = 0; lower.length = 0;
+      for (let t = t0 * cell; t <= t1 * cell; t += step) {
+        const x = o * nx + t * dx, y = o * ny + t * dy;
+        // A line crosses the canvas in one run, so stop once it has left.
+        if (x < -cell || y < -cell || x > outW + cell || y > outH + cell) {
+          if (upper.length) break; else continue;
+        }
+        const w = Math.min(1, sample(maps[0], x, y)) * cell / 2;
+        upper.push(x + nx * w, y + ny * w);
+        lower.push(x - nx * w, y - ny * w);
+      }
+      if (upper.length < 4) continue;
+      c.moveTo(upper[0], upper[1]);
+      for (let p = 2; p < upper.length; p += 2) c.lineTo(upper[p], upper[p + 1]);
+      for (let p = lower.length - 2; p >= 0; p -= 2) c.lineTo(lower[p], lower[p + 1]);
+      c.closePath();
+      if (++count % 50 === 0) { c.fill(); c.beginPath(); }
+    }
+    c.fill();
+  }
+  return out;
+}
+
+// Puts the halftone of `colouredCanvas` over it at the filter's strength.
+function blendHalftone(targetCtx, colouredCanvas, ht, strength) {
+  targetCtx.drawImage(colouredCanvas, 0, 0);
+  targetCtx.save();
+  targetCtx.globalAlpha = strength / 100;
+  targetCtx.drawImage(ht, 0, 0);
+  targetCtx.restore();
+}
+
 /* ============================================================ HIGH-QUALITY RESAMPLE ============================================================
    Single-step canvas resize aliases badly on large downscales. Stepping
    down by at most 50% per pass (a standard mipmap-style technique) keeps
@@ -1160,6 +1425,8 @@ let colour = { hue: 0, brightness: 0, saturation: 100, contrast: 0 };
 let filter = normaliseFilter();
 
 let rotatedPreviewRaw = null; // ImageData: rotated, un-coloured, preview resolution
+let rotatedPreviewVersion = 0; // bumped whenever rotatedPreviewRaw is rebuilt
+let halftonePreviewCache = { key: "", canvas: null };
 const PREVIEW_MAX = 900;
 
 /* ============================================================ DOM ============================================================ */
@@ -1169,6 +1436,8 @@ const els = {};
  "outW","outH","lockAspect","hue","hueVal","brightness","brightnessVal",
  "saturation","saturationVal","contrast","contrastVal",
  "duotoneOptions","tritoneOptions","colouriseOptions",
+ "halftoneOptions","htPattern","htDotOptions","htCount","htInks","htResetInks",
+ "htSizeLabel","htSize","htSizeVal","htHint",
  "filterStrengthField","filterStrength","filterStrengthVal",
  "btnExport","exportStatus","previewCanvas","placeholder",
  "presetName","btnSavePreset","presetSelect","btnLoadPreset","btnDeletePreset",
@@ -1217,6 +1486,7 @@ function recomputeRotation() {
 
   const rotatedCanvas = drawRotated(scaledSrc, srcW, srcH, totalAngleDeg, true);
   rotatedPreviewRaw = rotatedCanvas.getContext("2d").getImageData(0, 0, rotatedCanvas.width, rotatedCanvas.height);
+  rotatedPreviewVersion++;
 
   clampCropToBounds();
   redraw();
@@ -1229,9 +1499,39 @@ function redraw() {
   els.previewCanvas.width = W;
   els.previewCanvas.height = H;
 
-  const coloured = applyColour(rotatedPreviewRaw, colour.hue, colour.brightness, colour.saturation, colour.contrast);
-  ctx.putImageData(applyFilter(coloured, filter), 0, 0);
+  if (filter.type === "halftone" && filter.strength > 0) {
+    ctx.drawImage(halftonePreview(W, H), 0, 0);
+  } else {
+    const coloured = applyColour(rotatedPreviewRaw, colour.hue, colour.brightness, colour.saturation, colour.contrast);
+    ctx.putImageData(applyFilter(coloured, filter), 0, 0);
+  }
   drawCropOverlay(W, H);
+}
+
+// Output pixels per preview pixel: the halftone cell is set in output
+// pixels, so the preview scales it down to show the same pattern.
+function previewHalftoneCell() {
+  const cropPreviewW = crop.w * rotatedPreviewRaw.width;
+  const outW = parseInt(els.outW.value, 10) || cropPreviewW;
+  return filter.halftone.size * cropPreviewW / outW;
+}
+const HALFTONE_PREVIEW_MIN_CELL = 2;
+
+// The halftoned preview, cached so that dragging the crop doesn't redraw
+// every dot each time the pointer moves.
+function halftonePreview(W, H) {
+  const cell = Math.max(HALFTONE_PREVIEW_MIN_CELL, previewHalftoneCell());
+  const key = JSON.stringify([rotatedPreviewVersion, colour, filter, Math.round(cell * 100)]);
+  if (halftonePreviewCache.key === key) return halftonePreviewCache.canvas;
+  const coloured = document.createElement("canvas");
+  coloured.width = W; coloured.height = H;
+  coloured.getContext("2d").putImageData(
+    applyColour(rotatedPreviewRaw, colour.hue, colour.brightness, colour.saturation, colour.contrast), 0, 0);
+  const result = document.createElement("canvas");
+  result.width = W; result.height = H;
+  blendHalftone(result.getContext("2d"), coloured, renderHalftone(coloured, W, H, filter.halftone, cell), filter.strength);
+  halftonePreviewCache = { key, canvas: result };
+  return result;
 }
 
 function drawCropOverlay(W, H) {
@@ -1415,6 +1715,14 @@ function syncOutputSizeFromCrop() {
   const h = Math.max(1, Math.round(crop.h * fullBounds.h));
   els.outW.value = w;
   els.outH.value = h;
+  outputSizeChanged();
+}
+
+// The halftone preview scales its cell size by the output width.
+function outputSizeChanged() {
+  if (filter.type !== "halftone") return;
+  syncHalftoneHint();
+  redraw();
 }
 
 els.outW.addEventListener("input", () => {
@@ -1422,12 +1730,14 @@ els.outW.addEventListener("input", () => {
     const ratio = crop.w * rotatedPreviewRaw.width / (crop.h * rotatedPreviewRaw.height);
     els.outH.value = Math.max(1, Math.round((+els.outW.value) / ratio));
   }
+  outputSizeChanged();
 });
 els.outH.addEventListener("input", () => {
   if (els.lockAspect.checked && rotatedPreviewRaw) {
     const ratio = crop.w * rotatedPreviewRaw.width / (crop.h * rotatedPreviewRaw.height);
     els.outW.value = Math.max(1, Math.round((+els.outH.value) * ratio));
   }
+  outputSizeChanged();
 });
 
 /* ============================================================ CONTROLS WIRING ============================================================ */
@@ -1493,11 +1803,81 @@ function syncFilterUI() {
   els.duotoneOptions.hidden = filter.type !== "duotone";
   els.tritoneOptions.hidden = filter.type !== "tritone";
   els.colouriseOptions.hidden = filter.type !== "colourise";
+  els.halftoneOptions.hidden = filter.type !== "halftone";
+  syncHalftoneUI();
   els.filterStrengthField.hidden = filter.type === "none";
   els.filterStrength.value = filter.strength;
   els.filterStrengthVal.textContent = filter.strength + "%";
   filterColourInputs.forEach(input => { input.value = readFilterColour(input.dataset.filterColour); });
 }
+
+function syncHalftoneUI() {
+  const h = filter.halftone;
+  const dots = h.pattern === "dots";
+  els.htPattern.value = h.pattern;
+  els.htDotOptions.hidden = !dots;
+  els.htCount.querySelectorAll("[data-count]").forEach(b => b.classList.toggle("active", +b.dataset.count === h.count));
+  els.htSizeLabel.textContent = dots ? "Dot size" : "Line spacing";
+  els.htSize.value = h.size;
+  els.htSizeVal.textContent = h.size + "px";
+  buildHalftoneInkRows();
+  syncHalftoneHint();
+}
+
+function syncHalftoneHint() {
+  const coarse = filter.type === "halftone" && rotatedPreviewRaw && previewHalftoneCell() < HALFTONE_PREVIEW_MIN_CELL;
+  els.htHint.textContent = (filter.halftone.pattern === "dots"
+    ? "Dot size is the spacing of the screen in output pixels; dots grow to fill it."
+    : "Line spacing is in output pixels; line weight follows the darkness of the image.")
+    + (coarse ? " At this output size the screen is finer than the preview can show, so the preview uses a coarser one; export draws it at full resolution." : "");
+}
+
+function buildHalftoneInkRows() {
+  els.htInks.innerHTML = "";
+  filter.halftone.inks.forEach((ink, i) => {
+    const row = document.createElement("div");
+    row.className = "htInkRow";
+    row.innerHTML =
+      `<div class="field"><label>Colour ${i + 1}</label><input type="color"></div>` +
+      `<div class="field"><label>Angle (°)</label><input type="number" min="0" max="179" step="1"></div>`;
+    const [colourInput, angleInput] = row.querySelectorAll("input");
+    colourInput.value = ink.colour;
+    angleInput.value = ink.angle;
+    colourInput.addEventListener("input", () => { ink.colour = colourInput.value; redraw(); });
+    angleInput.addEventListener("input", () => {
+      const v = parseFloat(angleInput.value);
+      if (!isFinite(v)) return;
+      ink.angle = ((v % 180) + 180) % 180;
+      redraw();
+    });
+    els.htInks.appendChild(row);
+  });
+}
+
+els.htPattern.addEventListener("change", () => {
+  filter.halftone.pattern = els.htPattern.value;
+  syncHalftoneUI();
+  redraw();
+});
+els.htCount.querySelectorAll("[data-count]").forEach(btn => btn.addEventListener("click", () => {
+  const count = +btn.dataset.count;
+  if (count === filter.halftone.count) return;
+  filter.halftone.count = count;
+  filter.halftone.inks = halftoneDefaultInks(count);
+  syncHalftoneUI();
+  redraw();
+}));
+els.htResetInks.addEventListener("click", () => {
+  filter.halftone.inks = halftoneDefaultInks(filter.halftone.count);
+  syncHalftoneUI();
+  redraw();
+});
+els.htSize.addEventListener("input", () => {
+  filter.halftone.size = +els.htSize.value;
+  els.htSizeVal.textContent = filter.halftone.size + "px";
+  syncHalftoneHint();
+  redraw();
+});
 
 filterButtons.forEach(btn => btn.addEventListener("click", () => {
   filter.type = btn.dataset.filter;
@@ -1536,9 +1916,18 @@ function renderFinalCanvas(img, totalAngle, cropRect, colourSettings, filterSett
   const cctx = cropped.getContext("2d");
   const raw = cctx.getImageData(0, 0, cw, ch);
   const adjusted = applyColour(raw, colourSettings.hue, colourSettings.brightness, colourSettings.saturation, colourSettings.contrast);
-  cctx.putImageData(applyFilter(adjusted, filterSettings), 0, 0);
+  const halftone = filterSettings.type === "halftone" && filterSettings.strength > 0;
+  cctx.putImageData(halftone ? adjusted : applyFilter(adjusted, filterSettings), 0, 0);
 
-  return highQualityResize(cropped, Math.max(1, outW), Math.max(1, outH));
+  const resized = highQualityResize(cropped, Math.max(1, outW), Math.max(1, outH));
+  if (!halftone) return resized;
+  // Halftone last, at the output size, so every dot and line is drawn at
+  // full resolution rather than resampled afterwards.
+  const ht = renderHalftone(resized, resized.width, resized.height, filterSettings.halftone, filterSettings.halftone.size);
+  const final = document.createElement("canvas");
+  final.width = resized.width; final.height = resized.height;
+  blendHalftone(final.getContext("2d"), resized, ht, filterSettings.strength);
+  return final;
 }
 
 function downloadCanvasAsPng(canvas, filename) {
