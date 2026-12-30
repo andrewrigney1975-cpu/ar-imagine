@@ -1,6 +1,6 @@
 // Imagine service worker: precaches the app shell, serves it offline,
 // and caches Google Fonts at runtime.
-const VERSION = 'imagine-v1.3';
+const VERSION = 'imagine-v1.3-icon2';
 const SHELL = [
   './',
   './imagine.html',
@@ -17,7 +17,8 @@ const FONT_CACHE = 'imagine-fonts';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(VERSION).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting())
+    // 'reload' skips the HTTP cache, which may still hold last version's icons.
+    caches.open(VERSION).then((cache) => cache.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())
   );
 });
 

@@ -109,13 +109,13 @@ What's different on Android:
 
 ## Regenerating icons
 
-`icons/icon.svg` is the source artwork. After changing it, update `draw()` in `electron/make-icon.js` to match, then run:
+`icons/icon.svg` is the source artwork. After changing it, run:
 
 ```sh
 npm run icon
 ```
 
-This rewrites `build/icon.png` and the Android launcher icons. The PNGs in `icons/` used by the PWA are separate files.
+This rewrites `build/icon.png`, the PWA icons in `icons/` and the Android launcher icons.
 
 ## License
 

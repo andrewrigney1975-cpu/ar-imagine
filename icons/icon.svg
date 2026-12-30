@@ -1,10 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7b8bff"/>
-      <stop offset="1" stop-color="#4f5fd6"/>
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" rx="138" fill="url(#g)"/>
-  <path fill="#fff" d="M256 72 L296.7 215.3 L440 256 L296.7 296.7 L256 440 L215.3 296.7 L72 256 L215.3 215.3 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Colour wheel, clockwise from the top. Each wedge runs on under the next one so no seams show between them. -->
+  <path fill="#fffd78" d="M256 256 L256 10.6 A245.4 245.4 0 0 1 501.4 256 Z"/>
+  <path fill="#ffa426" d="M256 256 L429.52 82.48 A245.4 245.4 0 0 1 429.52 429.52 Z"/>
+  <path fill="#ff636e" d="M256 256 L501.4 256 A245.4 245.4 0 0 1 256 501.4 Z"/>
+  <path fill="#ffa1c8" d="M256 256 L429.52 429.52 A245.4 245.4 0 0 1 82.48 429.52 Z"/>
+  <path fill="#9d87e0" d="M256 256 L256 501.4 A245.4 245.4 0 0 1 10.6 256 Z"/>
+  <path fill="#9eebff" d="M256 256 L82.48 429.52 A245.4 245.4 0 0 1 82.48 82.48 Z"/>
+  <path fill="#0091ff" d="M256 256 L10.6 256 A245.4 245.4 0 0 1 256 10.6 Z"/>
+  <path fill="#70ffef" d="M256 256 L82.48 82.48 A245.4 245.4 0 0 1 256 10.6 Z"/>
+  <path fill="#ffc247" d="M256 256 L256 96 A160 160 0 0 1 416 256 Z"/>
+  <path fill="#fe8205" d="M256 256 L369.14 142.86 A160 160 0 0 1 369.14 369.14 Z"/>
+  <path fill="#f03049" d="M256 256 L416 256 A160 160 0 0 1 256 416 Z"/>
+  <path fill="#ff468c" d="M256 256 L369.14 369.14 A160 160 0 0 1 142.86 369.14 Z"/>
+  <path fill="#5f4a9e" d="M256 256 L256 416 A160 160 0 0 1 96 256 Z"/>
+  <path fill="#31c4ff" d="M256 256 L142.86 369.14 A160 160 0 0 1 142.86 142.86 Z"/>
+  <path fill="#0064b5" d="M256 256 L96 256 A160 160 0 0 1 256 96 Z"/>
+  <path fill="#00e8cf" d="M256 256 L142.86 142.86 A160 160 0 0 1 256 96 Z"/>
+  <circle cx="256" cy="256" r="96" fill="#fcfcfc"/>
 </svg>
